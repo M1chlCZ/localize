@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/m1chlcz/localize/store"
 	"github.com/m1chlcz/localize/workbook"
 )
 
@@ -44,6 +47,65 @@ func TestExecuteGeneratesArtifacts(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "generated 4 localization artifacts") {
 		t.Fatalf("generate output = %q", output.String())
+	}
+}
+
+func TestExecuteDiffsWorkbookAgainstStore(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	storePath := filepath.Join(directory, "store.json")
+	workbookPath := filepath.Join(directory, "translations.xlsx")
+	writeTestStore(t, storePath)
+	incoming := commandTestWorkbook()
+	incoming.Translations[1].Translation = "Guten Tag"
+	writeWorkbookFile(t, workbookPath, incoming)
+
+	var output bytes.Buffer
+	err := execute(context.Background(), []string{
+		"diff", "--store", storePath, "--input", workbookPath, "--json",
+	}, &output)
+	if !errors.Is(err, errDiffFound) {
+		t.Fatalf("diff error = %v", err)
+	}
+	var diff store.Diff
+	if decodeErr := json.Unmarshal(output.Bytes(), &diff); decodeErr != nil {
+		t.Fatalf("decode diff: %v", decodeErr)
+	}
+	if diff.Changed != 1 || len(diff.Changes) != 1 ||
+		diff.Changes[0].Key != "page.title" || diff.Changes[0].New != "Guten Tag" {
+		t.Fatalf("diff = %#v", diff)
+	}
+
+	unchangedPath := filepath.Join(directory, "unchanged.xlsx")
+	writeWorkbookFile(t, unchangedPath, commandTestWorkbook())
+	output.Reset()
+	if err := execute(context.Background(), []string{
+		"diff", "--store", storePath, "--input", unchangedPath,
+	}, &output); err != nil {
+		t.Fatalf("unchanged diff error = %v", err)
+	}
+	if !strings.Contains(output.String(), "0 changes") {
+		t.Fatalf("unchanged diff output = %q", output.String())
+	}
+}
+
+func TestExecuteStatsReportsCoverage(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	storePath := filepath.Join(directory, "store.json")
+	writeTestStore(t, storePath)
+	var output bytes.Buffer
+	if err := execute(context.Background(), []string{
+		"stats", "--store", storePath, "--json",
+	}, &output); err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	var coverage []store.LocaleCoverage
+	if err := json.Unmarshal(output.Bytes(), &coverage); err != nil {
+		t.Fatalf("decode coverage: %v", err)
+	}
+	if len(coverage) != 2 || coverage[0].Locale != "en-GB" || coverage[0].Missing != 0 {
+		t.Fatalf("coverage = %#v", coverage)
 	}
 }
 
@@ -162,16 +224,43 @@ func TestExamplesRoundTrip(t *testing.T) {
 
 func writeTestWorkbook(t *testing.T, path string) {
 	t.Helper()
+	writeWorkbookFile(t, path, commandTestWorkbook())
+}
+
+func writeWorkbookFile(t *testing.T, path string, item workbook.Workbook) {
+	t.Helper()
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatalf("create workbook: %v", err)
 	}
-	if encodeErr := workbook.Encode(file, commandTestWorkbook()); encodeErr != nil {
+	if encodeErr := workbook.Encode(file, item); encodeErr != nil {
 		_ = file.Close()
 		t.Fatalf("encode workbook: %v", encodeErr)
 	}
 	if closeErr := file.Close(); closeErr != nil {
 		t.Fatalf("close workbook: %v", closeErr)
+	}
+}
+
+func writeTestStore(t *testing.T, path string) {
+	t.Helper()
+	item := commandTestWorkbook()
+	state := store.State{
+		Version:  item.Version,
+		Revision: item.Revision,
+		Locales:  item.Locales,
+		Keys:     item.Keys,
+		Translations: map[string]map[string]string{
+			"en-GB": {"page.title": "Welcome"},
+			"de-DE": {"page.title": "Willkommen"},
+		},
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatalf("encode store: %v", err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatalf("write store: %v", err)
 	}
 }
 

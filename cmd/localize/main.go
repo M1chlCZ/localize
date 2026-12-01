@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,7 +24,9 @@ const (
 	fileMode               = 0o644
 )
 
-const usageMessage = "usage: localize export|validate|generate|import [options]"
+const usageMessage = "usage: localize export|validate|generate|import|diff|stats [options]"
+
+var errDiffFound = errors.New("localization workbook differs from the store")
 
 func main() {
 	os.Exit(run())
@@ -33,7 +36,9 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := execute(ctx, os.Args[1:], os.Stdout); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, err)
+		if !errors.Is(err, errDiffFound) {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+		}
 		return 1
 	}
 	return 0
@@ -52,6 +57,10 @@ func execute(ctx context.Context, args []string, output io.Writer) error {
 		return generateCommand(args[1:], output)
 	case "import":
 		return importCommand(ctx, args[1:], output)
+	case "diff":
+		return diffCommand(ctx, args[1:], output)
+	case "stats":
+		return statsCommand(ctx, args[1:], output)
 	default:
 		return errors.New(usageMessage)
 	}
@@ -92,6 +101,105 @@ func exportCommand(ctx context.Context, args []string, output io.Writer) error {
 		return writeErr
 	}
 	_, _ = fmt.Fprintf(output, "exported revision %d to %s\n", snapshot.Revision, *path)
+	return nil
+}
+
+func diffCommand(ctx context.Context, args []string, output io.Writer) error {
+	flags := flag.NewFlagSet("localize diff", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	storePath := flags.String("store", "", "path to the JSON store")
+	databaseURL := flags.String("database-url", "", "PostgreSQL database URL")
+	path := flags.String("input", "", "input XLSX path")
+	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *path == "" ||
+		(*storePath == "") == (*databaseURL == "") {
+		return errors.New(
+			"usage: localize diff (--store FILE.json|--database-url URL) --input FILE.xlsx [--json]",
+		)
+	}
+	snapshot, err := loadSnapshot(ctx, *storePath, *databaseURL)
+	if err != nil {
+		return err
+	}
+	item, err := readWorkbook(*path)
+	if err != nil {
+		return err
+	}
+	diff, err := store.Compare(snapshot, item)
+	if err != nil {
+		return err
+	}
+	if *jsonOutput {
+		if encodeErr := writeJSON(output, diff); encodeErr != nil {
+			return encodeErr
+		}
+	} else {
+		for _, change := range diff.Changes {
+			_, _ = fmt.Fprintf(
+				output, "%s\t%s\t%s\t%s\t%s\n",
+				change.Kind, change.Key, change.Locale, change.Old, change.New,
+			)
+		}
+		_, _ = fmt.Fprintf(
+			output, "%d changes: %d added, %d changed, %d deleted\n",
+			len(diff.Changes), diff.Added, diff.Changed, diff.Deleted,
+		)
+	}
+	if len(diff.Changes) > 0 {
+		return errDiffFound
+	}
+	return nil
+}
+
+func statsCommand(ctx context.Context, args []string, output io.Writer) error {
+	flags := flag.NewFlagSet("localize stats", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	storePath := flags.String("store", "", "path to the JSON store")
+	databaseURL := flags.String("database-url", "", "PostgreSQL database URL")
+	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 ||
+		(*storePath == "") == (*databaseURL == "") {
+		return errors.New(
+			"usage: localize stats (--store FILE.json|--database-url URL) [--json]",
+		)
+	}
+	snapshot, err := loadSnapshot(ctx, *storePath, *databaseURL)
+	if err != nil {
+		return err
+	}
+	coverage := store.Coverage(snapshot)
+	if *jsonOutput {
+		return writeJSON(output, coverage)
+	}
+	_, _ = fmt.Fprintln(output, "LOCALE\tTOTAL\tTRANSLATED\tMISSING\tREQUIRED_MISSING\tCOMPLETE")
+	for _, locale := range coverage {
+		_, _ = fmt.Fprintf(
+			output, "%s\t%d\t%d\t%d\t%d\t%t\n",
+			locale.Locale, locale.Total, locale.Translated, locale.Missing,
+			locale.RequiredMissing, locale.Complete,
+		)
+	}
+	return nil
+}
+
+func loadSnapshot(ctx context.Context, storePath, databaseURL string) (workbook.Workbook, error) {
+	if databaseURL != "" {
+		pool, err := postgres.Open(ctx, databaseURL)
+		if err != nil {
+			return workbook.Workbook{}, err
+		}
+		defer pool.Close()
+		return postgres.Export(ctx, pool)
+	}
+	return store.JSONStore{Path: storePath}.Snapshot(ctx)
+}
+
+func writeJSON(output io.Writer, value any) error {
+	encoder := json.NewEncoder(output)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(value); err != nil {
+		return fmt.Errorf("encode JSON output: %w", err)
+	}
 	return nil
 }
 

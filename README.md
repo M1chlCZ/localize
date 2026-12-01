@@ -1,10 +1,12 @@
 # localize
 
-Round-trip translations through an XLSX workbook. Keep a revision guard. Generate ARB files and TypeScript artifacts.
+Round-trip translations through an XLSX workbook, with a revision guard.
+Generate ARB files and TypeScript artifacts.
 
 ## How it works
 
-1. The store keeps the locales, the keys, and the translations. It also keeps a revision number. The store is a JSON file or the shop PostgreSQL database.
+1. The store holds the locales, keys and translations, plus a revision number.
+   It is a JSON file or the shop PostgreSQL database.
 2. `localize export` writes the store to an XLSX workbook. The workbook records the revision.
 3. A translator edits the workbook.
 4. `localize import --dry-run` checks the workbook against the store. `localize import --apply` writes the changes.
@@ -47,6 +49,10 @@ localize generate --input examples/translations.xlsx --output-dir examples/arb
 | `validate --input FILE.xlsx` | Decode and validate a workbook. |
 | `import --store FILE.json --input FILE.xlsx (--dry-run\|--apply)` | Apply a workbook to the store. |
 | `import --database-url URL --input FILE.xlsx (--dry-run\|--apply)` | Apply a workbook to the shop database. |
+| `diff --store FILE.json --input FILE.xlsx [--json]` | Report added, changed and deleted translations without applying them. |
+| `diff --database-url URL --input FILE.xlsx [--json]` | Compare a workbook with the shop database. |
+| `stats --store FILE.json [--json]` | Report translation coverage per locale. |
+| `stats --database-url URL [--json]` | Report coverage for the shop database. |
 | `generate --input FILE.xlsx --output-dir DIRECTORY` | Write the ARB and TypeScript artifacts. |
 
 The `--database-url` flag is optional. Every file-based command keeps working
@@ -157,6 +163,39 @@ table bumps `shop.localization_state.revision` with an
 the source locale: an update writes `shop.product_variants.name`, every other
 locale writes `shop.product_variant_translations.name`. The adapter refuses to
 delete the source variant name.
+
+## Review a workbook
+
+`localize diff` compares a workbook with the store and reports every
+translation that applying it would add, change or delete. It rejects a stale
+revision and a workbook whose keys or locales do not match the store:
+
+```sh
+localize diff --store store.json --input translations.xlsx
+localize diff --database-url 'postgres://user@host/shop' --input translations.xlsx --json
+```
+
+The text output has one tab-separated line per change:
+
+```
+changed	page.title	de-DE	Willkommen	Guten Tag
+2 changes: 0 added, 1 changed, 1 deleted
+```
+
+The command exits with code 1 when the workbook differs, so a CI step can
+require a reviewed diff. `--json` prints the same data with counts.
+
+`localize stats` reports coverage without requiring a workbook:
+
+```sh
+localize stats --store store.json
+LOCALE	TOTAL	TRANSLATED	MISSING	REQUIRED_MISSING	COMPLETE
+en-GB	4	4	0	0	true
+de-DE	4	3	1	1	false
+```
+
+`--json` prints an array of the same rows. A locale is complete when it has
+no missing keys; `required_missing` counts the missing keys marked required.
 
 ## Generated artifacts
 

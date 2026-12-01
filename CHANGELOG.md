@@ -3,6 +3,19 @@
 All notable changes to this package are documented in this file. The format
 follows Keep a Changelog, and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- `localize diff` reports every translation that a workbook would add, change
+  or delete. It supports the JSON store and the PostgreSQL adapter, prints
+  text or JSON, rejects a stale revision or a mismatched key/locale set, and
+  exits with code 1 when the workbook differs.
+- `localize stats` reports per-locale coverage: total keys, translated keys,
+  missing keys, missing required keys and a complete flag. Text and JSON
+  output are available.
+- `store.Compare` and `store.Coverage` expose both reports to embedders.
+
 ## [0.2.0] - 2026-10-13
 
 ### Added
